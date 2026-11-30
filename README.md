@@ -10,6 +10,7 @@ POSTGIS and TimescaleDB (inc. toolkit for hyperfunctions) image built for amd64 
   PostgreSQL time value e.g. `30min` (set to `0` to disable this setting)
 - Memory settings with defaults sized for a 4 GB host giving PostgreSQL a ~768 MB container memory limit (see below)
 - Diagnostics logging of slow statements (with their plans), lock waits and temp file spills (see below)
+- Less frequent checkpoints and compressed WAL full page images to reduce WAL volume and disk writes (see below)
 - PGDATA path set to match old Alpine image (for ease of DB migration)
 - POSTGRES user UID and GID changed to match old Alpine image (for ease of DB migration)
 - Auto upgrade of database with PG major version changes from previous PG major version; can be disabled using
@@ -35,11 +36,20 @@ The memory defaults suit a 4 GB host where PostgreSQL has a ~768 MB container me
 | `POSTGRES_EFFECTIVE_CACHE_SIZE` | `effective_cache_size` | `576MB` |
 | `POSTGRES_MAINTENANCE_WORK_MEM` | `maintenance_work_mem` | `64MB` |
 | `POSTGRES_WORK_MEM` | `work_mem` | `4MB` |
+| `POSTGRES_WAL_COMPRESSION` | `wal_compression` (`lz4`, `zstd`, `pglz` or `off`) | `lz4` |
+| `POSTGRES_CHECKPOINT_TIMEOUT` | `checkpoint_timeout` | `15min` |
+| `POSTGRES_MAX_WAL_SIZE` | `max_wal_size` | `1GB` |
+| `POSTGRES_TIMESCALEDB_TELEMETRY_LEVEL` | `timescaledb.telemetry_level` (`off` or `basic`) | `off` |
 | `POSTGRES_LOG_LINE_PREFIX` | `log_line_prefix` (backend PID and client host; Docker adds the timestamp) | `[%p] [%h] ` |
 | `POSTGRES_LOG_MIN_DURATION_STATEMENT` | `log_min_duration_statement`, and `auto_explain.log_min_duration` with `auto_explain` loaded through `session_preload_libraries` | `5s` |
 | `POSTGRES_LOG_LOCK_WAITS` | `log_lock_waits` | `on` |
 | `POSTGRES_LOG_TEMP_FILES` | `log_temp_files` | `10MB` |
 | `POSTGRES_LOG_CHECKPOINTS` | `log_checkpoints` | `off` |
+
+The first change to a page after each checkpoint writes the whole 8 kB page to WAL (a full page image), which can be
+half or more of all WAL written. The WAL defaults reduce this by checkpointing every 15 minutes instead of PostgreSQL's
+default 5 and compressing the page images; the cost is up to 15 minutes of WAL to replay after a crash. If
+`pg_stat_checkpointer.num_requested` grows, checkpoints are being forced by WAL volume, so raise `max_wal_size`.
 
 `shared_buffers` does not live in `/dev/shm`, so the container's `shm_size` does not need to grow with it; `/dev/shm` is
 only used for dynamic shared memory such as parallel query.

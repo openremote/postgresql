@@ -54,6 +54,14 @@ add_setting effective_cache_size "$POSTGRES_EFFECTIVE_CACHE_SIZE"
 add_setting maintenance_work_mem "$POSTGRES_MAINTENANCE_WORK_MEM"
 add_setting work_mem             "$POSTGRES_WORK_MEM"
 
+# WAL and checkpoints (fewer, compressed full page images)
+add_setting wal_compression    "$POSTGRES_WAL_COMPRESSION"
+add_setting checkpoint_timeout "$POSTGRES_CHECKPOINT_TIMEOUT"
+add_setting max_wal_size       "$POSTGRES_MAX_WAL_SIZE"
+
+# TimescaleDB telemetry (off avoids policy_telemetry job failures on instances without internet access)
+add_setting timescaledb.telemetry_level "$POSTGRES_TIMESCALEDB_TELEMETRY_LEVEL"
+
 # Diagnostics logging
 add_setting log_line_prefix            "$POSTGRES_LOG_LINE_PREFIX"
 add_setting log_min_duration_statement "$POSTGRES_LOG_MIN_DURATION_STATEMENT"

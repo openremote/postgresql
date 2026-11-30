@@ -118,13 +118,23 @@ ENV PGROOT=/var/lib/postgresql \
     POSTGRES_EFFECTIVE_CACHE_SIZE=576MB \
     POSTGRES_MAINTENANCE_WORK_MEM=64MB \
     POSTGRES_WORK_MEM=4MB \
+    # WAL and checkpoints; the first change to a page after each checkpoint writes the whole 8 kB page to WAL (a full
+    # page image), so less frequent checkpoints and compressing those images greatly reduce WAL volume and disk writes.
+    # The cost is longer crash recovery (up to checkpoint_timeout of WAL to replay); raise max_wal_size if checkpoints
+    # are being requested (pg_stat_checkpointer.num_requested) rather than timed
+    POSTGRES_WAL_COMPRESSION=lz4 \
+    POSTGRES_CHECKPOINT_TIMEOUT=15min \
+    POSTGRES_MAX_WAL_SIZE=1GB \
+    # TimescaleDB telemetry reporting; the policy_telemetry job fails (and counts as a background job failure) on
+    # instances without internet access
+    POSTGRES_TIMESCALEDB_TELEMETRY_LEVEL=off \
     # Diagnostics logging; set POSTGRES_LOG_MIN_DURATION_STATEMENT=-1 to disable slow statement and plan logging.
     # The prefix has no timestamp as Docker timestamps every log line
     POSTGRES_LOG_LINE_PREFIX="[%p] [%h] " \
     POSTGRES_LOG_MIN_DURATION_STATEMENT=5s \
     POSTGRES_LOG_LOCK_WAITS=on \
     POSTGRES_LOG_TEMP_FILES=10MB \
-    # Checkpoint logging is on by default since PostgreSQL 15 and logs two lines every checkpoint_timeout (5min)
+    # Checkpoint logging is on by default since PostgreSQL 15 and logs two lines every checkpoint_timeout
     POSTGRES_LOG_CHECKPOINTS=off
 
 WORKDIR /var/lib/postgresql
