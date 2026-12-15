@@ -111,13 +111,14 @@ ENV PGROOT=/var/lib/postgresql \
     POSTGRES_MAX_CONNECTIONS=${POSTGRES_MAX_CONNECTIONS:-50} \
     POSTGRES_IDLE_IN_TRANSACTION_SESSION_TIMEOUT=${POSTGRES_IDLE_IN_TRANSACTION_SESSION_TIMEOUT:-10min} \
     OR_DISABLE_AUTO_UPGRADE=${OR_DISABLE_AUTO_UPGRADE:-false} \
-    # Memory settings sized for a 4 GB host giving PostgreSQL a ~768 MB container memory limit; scale these with the
-    # limit (shared_buffers ~25%, effective_cache_size ~75%, maintenance_work_mem ~1/12). Set to an empty value to use
+    # Memory settings; "auto" sizes them from the container memory limit (shared_buffers 25%, effective_cache_size 75%,
+    # maintenance_work_mem 1/12, work_mem 25% shared by max_connections), or uses values sized for a ~768 MB limit
+    # when the container has none. Set a value with a unit (e.g. 1GB) to fix it, or an empty value to use
     # postgresql.conf instead
-    POSTGRES_SHARED_BUFFERS=192MB \
-    POSTGRES_EFFECTIVE_CACHE_SIZE=576MB \
-    POSTGRES_MAINTENANCE_WORK_MEM=64MB \
-    POSTGRES_WORK_MEM=4MB \
+    POSTGRES_SHARED_BUFFERS=auto \
+    POSTGRES_EFFECTIVE_CACHE_SIZE=auto \
+    POSTGRES_MAINTENANCE_WORK_MEM=auto \
+    POSTGRES_WORK_MEM=auto \
     # WAL and checkpoints; the first change to a page after each checkpoint writes the whole 8 kB page to WAL (a full
     # page image), so less frequent checkpoints and compressing those images greatly reduce WAL volume and disk writes.
     # The cost is longer crash recovery (up to checkpoint_timeout of WAL to replay); raise max_wal_size if checkpoints
