@@ -8,7 +8,7 @@ POSTGIS and TimescaleDB (inc. toolkit for hyperfunctions) image built for amd64 
 - Sessions left idle in a transaction for more than 10 minutes are terminated, as they prevent autovacuum removing dead rows
   and cause table bloat; configure using `POSTGRES_IDLE_IN_TRANSACTION_SESSION_TIMEOUT` environment variable with a
   PostgreSQL time value e.g. `30min` (set to `0` to disable this setting)
-- Memory settings with defaults sized for a 4 GB host giving PostgreSQL a ~768 MB container memory limit (see below)
+- Memory settings sized automatically from the container memory limit (see below)
 - Diagnostics logging of slow statements (with their plans), lock waits and temp file spills (see below)
 - Less frequent checkpoints and compressed WAL full page images to reduce WAL volume and disk writes (see below)
 - PGDATA path set to match old Alpine image (for ease of DB migration)
@@ -26,17 +26,28 @@ These environment variables are passed to PostgreSQL as `-c` arguments. They com
 command, so a `-c` given there takes precedence. Set a variable to an empty value or `-1` to leave the setting to
 `postgresql.conf` / `ALTER SYSTEM` instead.
 
-The memory defaults suit a 4 GB host where PostgreSQL has a ~768 MB container memory limit. For other limits, scale them:
-`shared_buffers` ~25% of the limit, `effective_cache_size` ~75% and `maintenance_work_mem` ~1/12.
+The memory settings default to `auto`, which sizes each one from the container memory limit (e.g. Docker Compose
+`deploy.resources.limits.memory`) when the container starts:
+
+| Setting | `auto` value | Without a memory limit |
+|---|---|---|
+| `shared_buffers` | 25% of the limit | `192MB` |
+| `effective_cache_size` | 75% of the limit | `576MB` |
+| `maintenance_work_mem` | 1/12 of the limit, between `64MB` and `2GB` | `64MB` |
+| `work_mem` | 25% of the limit divided by `max_connections`, at least `4MB` | `4MB` |
+
+Without a memory limit the values are sized for a ~768 MB limit rather than for the whole host, as the host is normally
+shared with other services. Each setting is sized independently, so setting one (with a unit, e.g. `1GB`) leaves the
+others at `auto`. A 768 MB limit with the default 50 connections gives the same values as having no limit.
 
 | Environment variable | PostgreSQL setting | Default |
 |---|---|---|
 | `POSTGRES_MAX_CONNECTIONS` | `max_connections` | `50` |
 | `POSTGRES_IDLE_IN_TRANSACTION_SESSION_TIMEOUT` | `idle_in_transaction_session_timeout` | `10min` |
-| `POSTGRES_SHARED_BUFFERS` | `shared_buffers` | `192MB` |
-| `POSTGRES_EFFECTIVE_CACHE_SIZE` | `effective_cache_size` | `576MB` |
-| `POSTGRES_MAINTENANCE_WORK_MEM` | `maintenance_work_mem` | `64MB` |
-| `POSTGRES_WORK_MEM` | `work_mem` | `4MB` |
+| `POSTGRES_SHARED_BUFFERS` | `shared_buffers` | `auto` |
+| `POSTGRES_EFFECTIVE_CACHE_SIZE` | `effective_cache_size` | `auto` |
+| `POSTGRES_MAINTENANCE_WORK_MEM` | `maintenance_work_mem` | `auto` |
+| `POSTGRES_WORK_MEM` | `work_mem` | `auto` |
 | `POSTGRES_WAL_COMPRESSION` | `wal_compression` (`lz4`, `zstd`, `pglz` or `off`) | `lz4` |
 | `POSTGRES_CHECKPOINT_TIMEOUT` | `checkpoint_timeout` | `15min` |
 | `POSTGRES_MAX_WAL_SIZE` | `max_wal_size` | `1GB` |
