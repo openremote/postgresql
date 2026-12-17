@@ -8,7 +8,7 @@ POSTGIS and TimescaleDB (inc. toolkit for hyperfunctions) image built for amd64 
 - Sessions left idle in a transaction for more than 10 minutes are terminated, as they prevent autovacuum removing dead rows
   and cause table bloat; configure using `POSTGRES_IDLE_IN_TRANSACTION_SESSION_TIMEOUT` environment variable with a
   PostgreSQL time value e.g. `30min` (set to `0` to disable this setting)
-- Memory settings sized automatically from the container memory limit (see below)
+- Memory settings with defaults sized for a 4 GB host giving PostgreSQL a ~768 MB container memory limit (see below)
 - Diagnostics logging of slow statements (with their plans), lock waits and temp file spills (see below)
 - Less frequent checkpoints and compressed WAL full page images to reduce WAL volume and disk writes (see below)
 - PGDATA path set to match old Alpine image (for ease of DB migration)
@@ -17,7 +17,8 @@ POSTGIS and TimescaleDB (inc. toolkit for hyperfunctions) image built for amd64 
   `OR_DISABLE_AUTO_UPGRADE=true`
 - Auto upgrade of timescaleDB extension when a new version is available in the container; can be disabled using
   `OR_DISABLE_AUTO_UPGRADE=true`
-- **Slimmed images** using [slim toolkit](https://github.com/slimtoolkit/slim) to reduce image size by ~60%
+- Debug symbols stripped from PostgreSQL binaries and extensions, and the image flattened to a single layer, to reduce
+  image size
 
 ## Server settings
 
@@ -25,28 +26,17 @@ These environment variables are passed to PostgreSQL as `-c` arguments. They com
 command, so a `-c` given there takes precedence. Set a variable to an empty value or `-1` to leave the setting to
 `postgresql.conf` / `ALTER SYSTEM` instead.
 
-The memory settings default to `auto`, which sizes each one from the container memory limit (e.g. Docker Compose
-`deploy.resources.limits.memory`) when the container starts:
-
-| Setting | `auto` value | Without a memory limit |
-|---|---|---|
-| `shared_buffers` | 25% of the limit | `192MB` |
-| `effective_cache_size` | 75% of the limit | `576MB` |
-| `maintenance_work_mem` | 1/12 of the limit, between `64MB` and `2GB` | `64MB` |
-| `work_mem` | 25% of the limit divided by `max_connections`, at least `4MB` | `4MB` |
-
-Without a memory limit the values are sized for a ~768 MB limit rather than for the whole host, as the host is normally
-shared with other services. Each setting is sized independently, so setting one (with a unit, e.g. `1GB`) leaves the
-others at `auto`. A 768 MB limit with the default 50 connections gives the same values as having no limit.
+The memory defaults suit a 4 GB host where PostgreSQL has a ~768 MB container memory limit. For other limits, scale them:
+`shared_buffers` ~25% of the limit, `effective_cache_size` ~75% and `maintenance_work_mem` ~1/12.
 
 | Environment variable | PostgreSQL setting | Default |
 |---|---|---|
 | `POSTGRES_MAX_CONNECTIONS` | `max_connections` | `50` |
 | `POSTGRES_IDLE_IN_TRANSACTION_SESSION_TIMEOUT` | `idle_in_transaction_session_timeout` | `10min` |
-| `POSTGRES_SHARED_BUFFERS` | `shared_buffers` | `auto` |
-| `POSTGRES_EFFECTIVE_CACHE_SIZE` | `effective_cache_size` | `auto` |
-| `POSTGRES_MAINTENANCE_WORK_MEM` | `maintenance_work_mem` | `auto` |
-| `POSTGRES_WORK_MEM` | `work_mem` | `auto` |
+| `POSTGRES_SHARED_BUFFERS` | `shared_buffers` | `192MB` |
+| `POSTGRES_EFFECTIVE_CACHE_SIZE` | `effective_cache_size` | `576MB` |
+| `POSTGRES_MAINTENANCE_WORK_MEM` | `maintenance_work_mem` | `64MB` |
+| `POSTGRES_WORK_MEM` | `work_mem` | `4MB` |
 | `POSTGRES_WAL_COMPRESSION` | `wal_compression` (`lz4`, `zstd`, `pglz` or `off`) | `lz4` |
 | `POSTGRES_CHECKPOINT_TIMEOUT` | `checkpoint_timeout` | `15min` |
 | `POSTGRES_MAX_WAL_SIZE` | `max_wal_size` | `1GB` |
@@ -67,42 +57,18 @@ only used for dynamic shared memory such as parallel query.
 
 ## Local Development
 
-### Prerequisites
-
-- **Docker** must be installed and running
-- **slim toolkit** must be installed for image optimization
-
-Install slim toolkit via the install script:
-```bash
-curl -sL https://raw.githubusercontent.com/slimtoolkit/slim/master/scripts/install-slim.sh | sudo -E bash -
-```
-
-Or via Homebrew (macOS):
-```bash
-brew install docker-slim
-```
-
-For more installation options, see the [slim toolkit documentation](https://github.com/slimtoolkit/slim#installation).
-
-### Building the Image
-
-1. Build the Docker image (replace `17` with desired PostgreSQL major version):
+Docker must be installed and running. Build the image (replace `17` with desired PostgreSQL major version):
 ```bash
 docker build --build-arg PG_MAJOR=17 -t openremote/postgresql:pg17 .
 ```
 
-2. Slim the image using the provided script:
-```bash
-# Usage: ./slim-image.sh <source-image> <target-image> <architecture>
-# Architecture: amd64 or arm64 (auto-detected if omitted)
+### `-slim` tags
 
-./slim-image.sh openremote/postgresql:pg17 openremote/postgresql:pg17-slim
-```
-
-3. Optionally replace the original with the slimmed version:
-```bash
-docker tag openremote/postgresql:pg17-slim openremote/postgresql:pg17
-```
+The `-slim` tags (`latest-slim`, `develop-slim` and `<version>-slim`) were previously separate images reduced with
+[slim toolkit](https://github.com/slimtoolkit/slim). Now that debug symbols are stripped and the image is flattened, the
+slimmed image was within 10 MB of the normal image on Docker Hub, so it is no longer built. The `-slim` tags are still
+published as aliases of the normal image so existing deployments keep working, but they will be removed in a future
+release; use the tags without `-slim` instead.
 
 ## Upgrading
 

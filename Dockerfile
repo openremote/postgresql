@@ -1,3 +1,6 @@
+# check=skip=SecretsUsedInArgOrEnv
+# POSTGRES_PASSWORD has a deliberate, documented default below
+
 ARG PG_MAJOR=17
 ARG PREV_PG_MAJOR=15
 ARG TIMESCALE_VERSION=2.30
@@ -11,15 +14,18 @@ ARG PREV_PG_MAJOR
 
 # Strip debug symbols and remove unnecessary files from PG ${PREV_PG_MAJOR} in this stage
 # For pg_upgrade we need bin/, lib/, and extension/ (for TimescaleDB upgrade scripts)
-RUN find /usr/lib/postgresql/${PREV_PG_MAJOR} -type f -name '*.so*' -exec strip --strip-unneeded {} \; 2>/dev/null || true \
-    && find /usr/lib/postgresql/${PREV_PG_MAJOR} -type f -executable -exec strip --strip-unneeded {} \; 2>/dev/null || true \
+# strip comes from binutils, which the base image does not include; some extension libraries (e.g. timescaledb_toolkit
+# 1.23+) ship with ~165 MB of debug info each. Only ELF files are stripped (bin/ also holds scripts) and any strip
+# failure fails the build
+RUN apt-get update && apt-get install -y --no-install-recommends binutils \
+    && find /usr/lib/postgresql/${PREV_PG_MAJOR} -type f \( -name '*.so*' -o -perm -u+x \) -exec sh -c \
+        'for f; do if readelf -h "$f" >/dev/null 2>&1; then strip --strip-unneeded "$f" || exit 1; fi; done' sh {} + \
     && rm -rf /usr/share/postgresql/${PREV_PG_MAJOR}/man \
               /usr/share/postgresql/${PREV_PG_MAJOR}/doc \
               /usr/share/postgresql/${PREV_PG_MAJOR}/contrib
 
 # Stage 2: Prepare the main image with UID/GID changes and cleanup
-FROM timescale/timescaledb-ha:pg${PG_MAJOR}-ts${TIMESCALE_VERSION} AS final
-LABEL maintainer="support@openremote.io"
+FROM timescale/timescaledb-ha:pg${PG_MAJOR}-ts${TIMESCALE_VERSION} AS build
 
 USER root
 
@@ -34,24 +40,26 @@ COPY --from=pg-all /usr/share/postgresql/${PREV_PG_MAJOR} /usr/share/postgresql/
 # Copy entrypoint scripts
 COPY or-entrypoint.sh /
 
-# Install fd-find, fix UID/GID, setup directories, strip binaries, and cleanup - all in one layer
-RUN apt-get update && apt-get install -y --no-install-recommends fd-find \
-    # Give postgres user the same UID and GID as the old alpine postgres image
+# Install binutils, fix UID/GID, setup directories, strip binaries, and cleanup - all in one layer
+RUN apt-get update && apt-get install -y --no-install-recommends binutils \
+    # Give postgres user the same UID and GID as the old alpine postgres image. usermod only re-owns the home
+    # directory, so re-own everything else still owned by the base image's postgres UID/GID (1000)
     && usermod -u 70 postgres \
     && groupmod -g 70 postgres \
-    && (fdfind . / -group 1000 -exec chgrp -h postgres {} \; 2>/dev/null || true) \
-    && (fdfind . / -user 1000 -exec chown -h postgres {} \; 2>/dev/null || true) \
+    && find / -xdev -group 1000 -exec chgrp -h postgres {} + \
+    && find / -xdev -user 1000 -exec chown -h postgres {} + \
     # Set PGDATA to the same location as our old alpine image
     && mkdir -p /var/lib/postgresql \
     && mv /home/postgres/pgdata/* /var/lib/postgresql/ \
     && chown -R postgres:postgres /var/lib/postgresql \
     # Make scripts executable
     && chmod +x /or-entrypoint.sh \
-    # Strip debug symbols from PostgreSQL binaries to reduce size
-    && find /usr/lib/postgresql -type f -name '*.so*' -exec strip --strip-unneeded {} \; 2>/dev/null || true \
-    && find /usr/lib/postgresql -type f -executable -exec strip --strip-unneeded {} \; 2>/dev/null || true \
-    # Remove fd-find and clean up
-    && apt-get purge -y fd-find \
+    # Strip debug symbols from PostgreSQL ELF binaries and libraries (see stage 1); PG ${PREV_PG_MAJOR} was already
+    # stripped. The unstripped originals remain in the base image's layers, which is why stage 3 flattens the image
+    && find /usr/lib/postgresql -type f \( -name '*.so*' -o -perm -u+x \) -exec sh -c \
+        'for f; do if readelf -h "$f" >/dev/null 2>&1; then strip --strip-unneeded "$f" || exit 1; fi; done' sh {} + \
+    # Remove binutils and clean up
+    && apt-get purge -y binutils \
     && apt-get autoremove -y --purge \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* \
@@ -64,11 +72,48 @@ RUN apt-get update && apt-get install -y --no-install-recommends fd-find \
               /usr/share/locale/* \
               /tmp/* \
               /var/tmp/* \
+              /usr/lib/debug \
               /root/.cache \
               /home/postgres/.cache \
               /usr/local/lib/pgai \
               /usr/share/postgresql/*/man \
-              /usr/share/postgresql/*/doc
+              /usr/share/postgresql/*/doc \
+    # Remove base image tooling this image does not use (previously removed by slim toolkit): Patroni, barman, AWS
+    # CLI and Kubernetes client Python packages, the Prometheus exporters, yq, and debuggers. The Python standard
+    # library, Perl and libgdal are kept as plpython3u, plperl, the /usr/bin PostgreSQL wrappers and PostGIS raster
+    # need them. The scripts in /usr/bin for the removed Python packages are removed too so none are left broken
+    && rm -rf /usr/lib/python3/dist-packages \
+              /usr/local/lib/python3.10 \
+              /usr/bin/aws* \
+              /usr/bin/chardet* \
+              /usr/bin/patroni* \
+              /usr/bin/pg_activity \
+              /usr/bin/pgxn* \
+              /usr/bin/pip* \
+              /usr/bin/py3rsa-* \
+              /usr/bin/pygmentize \
+              /usr/bin/pystache3 \
+              /usr/bin/rst* \
+              /usr/bin/syncobj_admin \
+              /usr/bin/wsdump \
+              /usr/local/bin/barman* \
+              /usr/local/bin/cffi-gen-src \
+              /usr/local/bin/normalizer \
+              /usr/local/bin/pgbouncer_exporter \
+              /usr/local/bin/yq \
+              /usr/bin/pgbackrest_exporter \
+              /usr/bin/gdb \
+              /usr/share/gdb \
+              /usr/bin/strace
+
+# Stage 3: Flatten into a single layer. Files deleted or rewritten in stage 2 (stripped debug info, removed packages
+# and docs) would otherwise still be shipped in the base image's lower layers. Nothing from the base image's config is
+# inherited, so everything the image needs (ENV including PATH, USER, WORKDIR, ENTRYPOINT, etc.) is declared below;
+# the base image's com.timescaledb.* labels are not carried over
+FROM scratch AS final
+LABEL maintainer="support@openremote.io"
+
+COPY --from=build / /
 
 ARG PG_MAJOR
 ARG PREV_PG_MAJOR
@@ -94,31 +139,30 @@ ENV PGROOT=/var/lib/postgresql \
     BACKUPROOT=/var/lib/postgresql/backup \
     PGBACKREST_CONFIG=/var/lib/postgresql/backup/pgbackrest.conf \
     PGBACKREST_STANZA=poddb \
-    PATH=/usr/lib/postgresql/${PG_MAJOR}/bin:${PATH} \
+    PATH=/usr/lib/postgresql/${PG_MAJOR}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     LC_ALL=C.UTF-8 \
     LANG=C.UTF-8 \
     # When having an interactive psql session, it is useful if the PAGER is disable
     PAGER="" \
-    # OR ENV DEFAULTS
-    TZ=${TZ:-Europe/Amsterdam} \
-    PGTZ=${PGTZ:-Europe/Amsterdam} \
-    POSTGRES_DB=${POSTGRES_DB:-openremote} \
-    POSTGRES_USER=${POSTGRES_USER:-postgres} \
-    POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres} \
+    # OR ENV DEFAULTS; override at runtime with -e or the compose environment
+    TZ=Europe/Amsterdam \
+    PGTZ=Europe/Amsterdam \
+    POSTGRES_DB=openremote \
+    POSTGRES_USER=postgres \
+    POSTGRES_PASSWORD=postgres \
     PG_MAJOR=$PG_MAJOR \
     OR_REINDEX_COUNTER=${OR_REINDEX_COUNTER} \
-    OR_DISABLE_REINDEX=${OR_DISABLE_REINDEX:-false} \
-    POSTGRES_MAX_CONNECTIONS=${POSTGRES_MAX_CONNECTIONS:-50} \
-    POSTGRES_IDLE_IN_TRANSACTION_SESSION_TIMEOUT=${POSTGRES_IDLE_IN_TRANSACTION_SESSION_TIMEOUT:-10min} \
-    OR_DISABLE_AUTO_UPGRADE=${OR_DISABLE_AUTO_UPGRADE:-false} \
-    # Memory settings; "auto" sizes them from the container memory limit (shared_buffers 25%, effective_cache_size 75%,
-    # maintenance_work_mem 1/12, work_mem 25% shared by max_connections), or uses values sized for a ~768 MB limit
-    # when the container has none. Set a value with a unit (e.g. 1GB) to fix it, or an empty value to use
+    OR_DISABLE_REINDEX=false \
+    POSTGRES_MAX_CONNECTIONS=50 \
+    POSTGRES_IDLE_IN_TRANSACTION_SESSION_TIMEOUT=10min \
+    OR_DISABLE_AUTO_UPGRADE=false \
+    # Memory settings sized for a 4 GB host giving PostgreSQL a ~768 MB container memory limit; scale these with the
+    # limit (shared_buffers ~25%, effective_cache_size ~75%, maintenance_work_mem ~1/12). Set to an empty value to use
     # postgresql.conf instead
-    POSTGRES_SHARED_BUFFERS=auto \
-    POSTGRES_EFFECTIVE_CACHE_SIZE=auto \
-    POSTGRES_MAINTENANCE_WORK_MEM=auto \
-    POSTGRES_WORK_MEM=auto \
+    POSTGRES_SHARED_BUFFERS=192MB \
+    POSTGRES_EFFECTIVE_CACHE_SIZE=576MB \
+    POSTGRES_MAINTENANCE_WORK_MEM=64MB \
+    POSTGRES_WORK_MEM=4MB \
     # WAL and checkpoints; the first change to a page after each checkpoint writes the whole 8 kB page to WAL (a full
     # page image), so less frequent checkpoints and compressing those images greatly reduce WAL volume and disk writes.
     # The cost is longer crash recovery (up to checkpoint_timeout of WAL to replay); raise max_wal_size if checkpoints

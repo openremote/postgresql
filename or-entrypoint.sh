@@ -27,51 +27,10 @@ source /docker-entrypoint.sh
 docker_setup_env
 
 # ------------------------------------------------------------------------------
-# Server settings from POSTGRES_* environment variables (defaults are in the Dockerfile). Memory settings set to
-# "auto" are sized from the container memory limit. Setting a variable to an empty value or -1 leaves the setting
-# to postgresql.conf / ALTER SYSTEM instead.
+# Server settings from POSTGRES_* environment variables (defaults are in the Dockerfile and are sized for a
+# 4 GB host giving PostgreSQL a ~768 MB memory limit). Setting a variable to an empty value or -1 leaves the
+# setting to postgresql.conf / ALTER SYSTEM instead.
 # ------------------------------------------------------------------------------
-
-# Prints the container memory limit in MB, or nothing when the container has no memory limit
-container_memory_limit_mb() {
-  local limit=""
-  if [ -r /sys/fs/cgroup/memory.max ]; then
-    # cgroup v2 ("max" when there is no limit)
-    limit=$(cat /sys/fs/cgroup/memory.max)
-  elif [ -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]; then
-    # cgroup v1 (a value close to the maximum 64-bit integer when there is no limit)
-    limit=$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes)
-  fi
-  [[ "$limit" =~ ^[0-9]+$ ]] || return 0
-  local host_mb=$(( $(awk '/^MemTotal:/{print $2}' /proc/meminfo) / 1024 ))
-  # A limit at or above the host memory is no limit
-  if (( limit / 1048576 < host_mb )); then
-    echo $(( limit / 1048576 ))
-  fi
-}
-
-# Size memory settings left at "auto" from the container memory limit: shared_buffers 25%, effective_cache_size 75%,
-# maintenance_work_mem 1/12 (64 MB to 2 GB) and work_mem 25% shared by max_connections (at least 4 MB)
-OR_MEMORY_LIMIT_MB=$(container_memory_limit_mb)
-if [ -n "$OR_MEMORY_LIMIT_MB" ]; then
-  echo "Sizing memory settings set to 'auto' for a container memory limit of ${OR_MEMORY_LIMIT_MB}MB"
-  OR_CONNECTIONS=100 # PostgreSQL default when max_connections is not set
-  if [[ "$POSTGRES_MAX_CONNECTIONS" =~ ^[0-9]+$ ]] && [ "$POSTGRES_MAX_CONNECTIONS" -gt 0 ]; then
-    OR_CONNECTIONS=$POSTGRES_MAX_CONNECTIONS
-  fi
-  [ "$POSTGRES_SHARED_BUFFERS" = "auto" ] && POSTGRES_SHARED_BUFFERS="$(( OR_MEMORY_LIMIT_MB / 4 ))MB"
-  [ "$POSTGRES_EFFECTIVE_CACHE_SIZE" = "auto" ] && POSTGRES_EFFECTIVE_CACHE_SIZE="$(( OR_MEMORY_LIMIT_MB * 3 / 4 ))MB"
-  [ "$POSTGRES_MAINTENANCE_WORK_MEM" = "auto" ] && POSTGRES_MAINTENANCE_WORK_MEM="$(( m = OR_MEMORY_LIMIT_MB / 12, m < 64 ? 64 : (m > 2048 ? 2048 : m) ))MB"
-  [ "$POSTGRES_WORK_MEM" = "auto" ] && POSTGRES_WORK_MEM="$(( w = OR_MEMORY_LIMIT_MB / 4 / OR_CONNECTIONS, w < 4 ? 4 : w ))MB"
-fi
-
-# Without a container memory limit use fixed values sized for a ~768 MB limit, as the host is shared with other services
-[ "$POSTGRES_SHARED_BUFFERS" = "auto" ] && POSTGRES_SHARED_BUFFERS=192MB
-[ "$POSTGRES_EFFECTIVE_CACHE_SIZE" = "auto" ] && POSTGRES_EFFECTIVE_CACHE_SIZE=576MB
-[ "$POSTGRES_MAINTENANCE_WORK_MEM" = "auto" ] && POSTGRES_MAINTENANCE_WORK_MEM=64MB
-[ "$POSTGRES_WORK_MEM" = "auto" ] && POSTGRES_WORK_MEM=4MB
-echo "Memory settings: shared_buffers=${POSTGRES_SHARED_BUFFERS}, effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE}, maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM}, work_mem=${POSTGRES_WORK_MEM}"
-
 OR_ARGS=()
 
 # Adds "-c name=value" unless value is empty or -1
